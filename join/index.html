@@ -143,8 +143,8 @@ function send(m) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); 
 async function checkRoom() {
   try {
     const r = await fetch(`/api/rooms/${code}`);
-    const j = await r.json();
-    if (!j.exists) { closedForGood = true; showConn(""); renderNoRoom(); return; }
+    /* Only a real "no" means the room is gone; a busy server (429) is worth another try */
+    if (r.ok && !(await r.json()).exists) { closedForGood = true; showConn(""); renderNoRoom(); return; }
   } catch (e) {}
   retry++; showConn("Reconnecting");
   retryTimer = setTimeout(connect, 3000);
@@ -282,7 +282,7 @@ function renderRound(key) {
   if (st.drafted !== v.key) { st.draft = mine.answer || ""; st.drafted = v.key; }
   app.innerHTML = `<div class="panel team">
     <div class="row">
-      <span class="eyebrow">Round ${v.round} of ${v.total}</span>
+      <span class="eyebrow">Round ${esc(v.round)} of ${esc(v.total)}</span>
       <span class="timer" id="timer" ${timerLeft() === null ? "hidden" : ""}></span>
     </div>
     <h2 class="prompt">${esc(v.prompt)}</h2>
@@ -345,15 +345,15 @@ function renderReveal() {
   clearInterval(tick);
   const v = st.view, mine = st.mine || {}, r = mine.result;
   app.innerHTML = `<div class="panel team">
-    <span class="eyebrow">Round ${v.round} of ${v.total} · Reveal</span>
+    <span class="eyebrow">Round ${esc(v.round)} of ${esc(v.total)} · Reveal</span>
     <h2>${esc(v.prompt)}</h2>
   </div>
   <div class="panel team">
     ${teamHeader()}
     ${r ? `<div class="result">${r.text ? esc(r.text) : `<span class="muted">No answer</span>`}</div>
-      <span class="chip ${r.tier ? "t" + r.tier : "miss"}">${esc(r.label)}</span>
+      <span class="chip ${r.tier ? "t" + esc(r.tier) : "miss"}">${esc(r.label)}</span>
       ${r.detail ? `<p class="muted">${esc(r.detail)}</p>` : ""}
-      <div class="pts">+${r.pts}</div>` : `<p class="waiting">Look at the big screen</p>`}
+      <div class="pts">+${esc(r.pts)}</div>` : `<p class="waiting">Look at the big screen</p>`}
   </div>`;
 }
 
@@ -363,10 +363,10 @@ function renderScores() {
   const list = v.standings || [];
   let rank = 0, prev = null;
   app.innerHTML = `<div class="panel team">
-    <span class="eyebrow">${v.phase === "final" ? "Final scores" : `After round ${v.round} of ${v.total}`}</span>
+    <span class="eyebrow">${v.phase === "final" ? "Final scores" : `After round ${esc(v.round)} of ${esc(v.total)}`}</span>
     ${teamHeader()}
     <ol class="standings">${list.map((s, pos) => { if (s.score !== prev) { rank = pos + 1; prev = s.score; }
-      return `<li class="${s.team === mine.team ? "me" : ""}"><span class="rk">${rank}</span><span class="swatch" style="background:${esc(s.color)}"></span><span class="nm">${esc(s.name)}</span><span class="sc">${s.score}</span></li>`; }).join("")}</ol>
+      return `<li class="${s.team === mine.team ? "me" : ""}"><span class="rk">${rank}</span><span class="swatch" style="background:${esc(s.color)}"></span><span class="nm">${esc(s.name)}</span><span class="sc">${esc(s.score)}</span></li>`; }).join("")}</ol>
     ${v.phase === "final" ? "" : `<p class="muted waiting">Next round coming up</p>`}
   </div>`;
 }

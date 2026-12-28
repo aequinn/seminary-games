@@ -2475,6 +2475,7 @@ const LIVE = (() => {
     error = ""; status = "connecting"; refreshUI();
     try {
       const r = await fetch("/api/rooms", { method: "POST" });
+      if (r.status === 429) { status = "off"; error = "Too many games were opened from this network just now. Wait a minute and try again."; render(); return; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       room = { code: j.code, key: j.hostKey }; saveRoom();
@@ -2484,7 +2485,7 @@ const LIVE = (() => {
       error = location.protocol === "file:"
         ? "Phone joining needs the game opened from the website, not as a file."
         : "Couldn't reach the game server. Check the internet connection and try again.";
-      refreshUI();
+      render();
     }
   }
   function closeRoom() {

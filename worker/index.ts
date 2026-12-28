@@ -12,6 +12,7 @@ import qrcode from "qrcode-generator";
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PLAYERS = 40;
+const MAX_SOCKETS = 80; // open phone connections per room, including phones that have not picked a name yet
 const MAX_TEXT = 120;
 const PING = JSON.stringify({ t: "ping" }); // must match what join/ and the game send
 const PONG = JSON.stringify({ t: "pong" });
@@ -32,7 +33,19 @@ function clean(s: unknown, max = MAX_TEXT): string {
   return String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 const validCode = (c: string) => c.length >= 4 && c.length <= 6 && [...c].every(ch => CODE_CHARS.includes(ch));
-const validId = (s: string | null): s is string => !!s && /^[A-Za-z0-9_-]{8,64}$/.test(s);
+// Exactly what join/ generates. Being strict also keeps out names like "__proto__", since ids are used as object keys.
+const validId = (s: string | null): s is string => !!s && /^[0-9a-f]{32}$/.test(s);
+/** Rate limit key: the visitor's IPv4 address, or the /64 network for IPv6 (one device can use many addresses in it). */
+function networkKey(request: Request): string {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (!ip.includes(":") || ip.includes(".")) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
+  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, "")).join(":");
+}
+const tooMany = () => json({ error: "Too many requests. Wait a minute and try again." }, 429);
 
 export class GameRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -83,7 +96,11 @@ export class GameRoom extends DurableObject<Env> {
     } else if (role === "player") {
       const pid = url.searchParams.get("pid");
       if (!validId(pid)) return new Response("Bad player id", { status: 400 });
-      for (const old of this.ctx.getWebSockets(`p:${pid}`)) old.close(4002, "Opened on another tab");
+      const mine = this.ctx.getWebSockets(`p:${pid}`);
+      const open = this.ctx.getWebSockets("player").filter(s => s.readyState === WebSocket.OPEN).length;
+      // A phone replacing its own connection is always let in, so a full room can't lock out its teams' reconnects.
+      if (open >= MAX_SOCKETS && !mine.some(s => s.readyState === WebSocket.OPEN) && !(await this.players())[pid]) return new Response("Room is full", { status: 503 });
+      for (const old of mine) old.close(4002, "Opened on another tab");
       this.ctx.acceptWebSocket(server, ["player", `p:${pid}`]);
       server.serializeAttachment({ role: "player", pid } satisfies Attachment);
       await this.sendView(server, pid);
@@ -201,13 +218,14 @@ function qrSVG(text: string): string {
 }
 
 export default {
-  async fetch(request, _env, ctx): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const ROOMS = ctx.exports.GameRoom;
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
 
     // POST /api/rooms -> { code, hostKey }
     if (parts[1] === "rooms" && parts.length === 2 && request.method === "POST") {
+      if (!(await env.ROOM_CREATE_LIMIT.limit({ key: networkKey(request) })).success) return tooMany();
       const hostKey = crypto.randomUUID();
       for (let i = 0; i < 8; i++) {
         const code = randomCode();
@@ -221,6 +239,8 @@ export default {
     if (parts[1] === "rooms" && parts[2]) {
       const code = parts[2].toUpperCase();
       if (!validCode(code)) return json({ error: "Bad room code" }, 400);
+      // Covers lookups and connections alike, so codes can't be guessed quickly.
+      if (!(await env.ROOM_LOOKUP_LIMIT.limit({ key: networkKey(request) })).success) return tooMany();
       const room = ROOMS.get(ROOMS.idFromName(code));
       if (parts.length === 3 && request.method === "GET") return json({ exists: await room.exists() });
       if (parts[3] === "ws" && parts.length === 4) return room.fetch(request);
